@@ -13,6 +13,17 @@ extension AppDelegate {
         
         menu.addItem(statusItem)
         menu.addItem(.separator())
+        
+        let systemMicMuteMenuItem = NSMenuItem(title: String(localized: "System-wide Mic Mute"), action: #selector(toggleSystemMicMute), keyEquivalent: "")
+        systemMicMuteMenuItem.image = NSImage(systemSymbolName: "mic", accessibilityDescription: nil)! 
+        if #available(macOS 27.0, *) {
+            systemMicMuteMenuItem.preferredImageVisibility = .visible
+        }
+        systemMicMuteMenuItem.state = UserDefaults.standard.bool(forKey: "system_wide_mic_mute") ? .on : .off
+        self.systemMicMuteMenuItem = systemMicMuteMenuItem
+        menu.addItem(systemMicMuteMenuItem)
+        menu.delegate = self
+        
         menu.addItem(updateMenuItem)
         
         let settingsMenuItem = NSMenuItem(title: String(localized: "Settings..."), action: #selector(launchPreferences), keyEquivalent: "")
@@ -55,5 +66,18 @@ extension AppDelegate {
         image.size = NSSize(width: 24.0, height: 24.0)
         statusBarMenuItem.button!.image = image
         statusBarMenuItem.isVisible = true
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        systemMicMuteMenuItem?.state = UserDefaults.standard.bool(forKey: "system_wide_mic_mute") ? .on : .off
+    }
+
+    @objc func toggleSystemMicMute() {
+        let current = UserDefaults.standard.bool(forKey: "system_wide_mic_mute")
+        UserDefaults.standard.set(!current, forKey: "system_wide_mic_mute")
+        systemMicMuteMenuItem?.state = !current ? .on : .off
+        logger.info("[Menu] System-wide Mic Mute toggled to \(!current)")
     }
 }

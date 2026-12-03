@@ -57,8 +57,13 @@ extension AppDelegate {
             if eventType == .voiceSettingsUpdate {
                 do {
                     let responseSvc = try ResponseGetVoiceSettings.from(data: event)
+                    let isMuted = responseSvc.data.deaf || responseSvc.data.mute
                     self.clientInitiatedAction = true
-                    try AVAudioApplication.shared.setInputMuted(responseSvc.data.deaf || responseSvc.data.mute)
+                    try AVAudioApplication.shared.setInputMuted(isMuted)
+                    
+                    if UserDefaults.standard.bool(forKey: "system_wide_mic_mute") {
+                        SystemMicMuteController.setMute(isMuted)
+                    }
                 }
                 catch {
                     logger.error(String(describing: error))

@@ -3,10 +3,22 @@ import SwiftUI
 struct GeneralSettingsView: View {
     @AppStorage("client_id") private var clientId = ""
     @AppStorage("client_secret") private var clientSecret = ""
+    @AppStorage("system_wide_mic_mute") private var systemWideMicMute = true
     @FocusState private var focusState: FocusedField?
     
     var body: some View {
         Form {
+            Section {
+                Toggle(isOn: $systemWideMicMute) {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text("System-wide Mic Mute")
+                        Text("Muting with the headphones button mutes the microphone for every app (Discord, Google Meet, Zoom), not just Discord. When off, only Discord is muted.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            
             Section {
                 TextField(text: $clientId) {
                     Text("Client ID")

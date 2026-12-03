@@ -23,6 +23,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     var controller: AudioInputController?
     var cancellable: AnyCancellable?
     var clientInitiatedAction = false
+    // Set around our own CoreAudio mute writes to suppress re-entrant
+    // invocations of the mute state handler.
+    var systemMuteReentryGuard = false
+    // Serializes the mute state handler and the BannerPressWatcher paths.
+    let muteStateQueue = DispatchQueue(label: "com.cominatyou.AirMute.muteState")
+    var bannerPressWatcher: BannerPressWatcher?
     
     var statusItemTitle = "Inactive — Discord Not Open" {
         didSet {
@@ -34,6 +40,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     
     var statusBarMenuItem: NSStatusItem!
     var statusItem: NSMenuItem!
+    var systemMicMuteMenuItem: NSMenuItem?
     var updateMenuItem = NSMenuItem(title: String(localized: "Install Update..."), action: #selector(openReleasesPage), keyEquivalent: "")
     
     var rpc: RPC?
@@ -59,6 +66,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         migrateToSMAppService()
         makeMenu()
         
+        // Runs for the app lifetime, regardless of Discord credentials.
+        startBannerPressWatcher()
+        
         let clientId = UserDefaults.standard.string(forKey: "client_id")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientSecret = UserDefaults.standard.string(forKey: "client_secret")?.trimmingCharacters(in: .whitespacesAndNewlines)
         
@@ -70,6 +80,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         
         if UserDefaults.standard.value(forKey: "click_to_deafen") == nil {
             UserDefaults.standard.set(true, forKey: "click_to_deafen")
+        }
+        
+        if UserDefaults.standard.value(forKey: "system_wide_mic_mute") == nil {
+            UserDefaults.standard.set(true, forKey: "system_wide_mic_mute")
         }
         
         if AVCaptureDevice.default(for: .audio) != nil {
@@ -93,15 +107,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         
         NotificationCenter.default.addObserver(self, selector: #selector(audioCaptureDeviceWasDisconnected), name: AVCaptureDevice.wasDisconnectedNotification, object: nil)
         
-        if !UserDefaults.standard.bool(forKey: "update_available") {
-            let timer = Timer.scheduledTimer(withTimeInterval: 60 * 60 * 6, repeats: true) { _ in
-                Task {
-                    await UpdateChecker.checkForUpdates()
-                }
-            }
-            
-            timer.fire()
-        }
+        // Update checks are disabled in this local build: never offer
+        // official releases that would overwrite the hybrid behavior.
     }
     
     func connectToDiscord(_ rpc: RPC) {
@@ -195,6 +202,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     
     
     func applicationWillTerminate(_ aNotification: Notification) {
+        bannerPressWatcher?.stop()
         shouldReconnectToDiscord = false
         discordConnectionTask?.cancel()
         rpc?.closeSocket()
