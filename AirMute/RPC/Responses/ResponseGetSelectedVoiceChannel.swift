@@ -19,17 +19,17 @@ public class ResponseGetSelectedVoiceChannelData: Codable {
     /// The ID of the guild that this voice channel belongs to. `nil` if this channel is a DM.
     let guildId: String?
     /// The name of the channel.
-    let name: String
+    let name: String?
     /// The type of the channel.
-    let type: ChannelType
+    let type: ChannelType?
     /// The channel's topic string.
-    let topic: String
+    let topic: String?
     /// The bitrate of the channel.
-    let bitrate: Int
+    let bitrate: Int?
     /// The user limit for the channel, if this channel's type is`.guildVoice`.
-    let userLimit: Int
+    let userLimit: Int?
     /// The position of the channel within its category, if this channel's type is `type == .guildVoice`.
-    let position: Int
+    let position: Int?
     /* let voiceStates: [VoiceState] */
     /* let messages: [Message] */
     
@@ -47,13 +47,14 @@ public class ResponseGetSelectedVoiceChannelData: Codable {
     public required init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(String.self, forKey: .id)
-        self.guildId = try container.decodeIfPresent(String.self, forKey: .guildId)
-        self.name = try container.decode(String.self, forKey: .name)
-        self.type = try container.decode(ChannelType.self, forKey: .type)
-        self.topic = try container.decode(String.self, forKey: .topic)
-        self.bitrate = try container.decode(Int.self, forKey: .bitrate)
-        self.userLimit = try container.decode(Int.self, forKey: .userLimit)
-        self.position = try container.decode(Int.self, forKey: .position)
+        // The app only needs to know that there is a channel. DMs and stage channels don't have all of these.
+        self.guildId = try? container.decode(String.self, forKey: .guildId)
+        self.name = try? container.decode(String.self, forKey: .name)
+        self.type = try? container.decode(ChannelType.self, forKey: .type)
+        self.topic = try? container.decode(String.self, forKey: .topic)
+        self.bitrate = try? container.decode(Int.self, forKey: .bitrate)
+        self.userLimit = try? container.decode(Int.self, forKey: .userLimit)
+        self.position = try? container.decode(Int.self, forKey: .position)
     }
 }
 

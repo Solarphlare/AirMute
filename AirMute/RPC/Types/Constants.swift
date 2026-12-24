@@ -43,6 +43,12 @@ public enum ErrorCode: Int, Codable {
     case getGuildTimedOut                = 5002
     case selectVoiceForceRequired        = 5003
     case captureShortcutAlreadyListening = 5004
+
+    /// Discord adds codes over time. An unknown one must not make the whole error unreadable.
+    public init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(Int.self)
+        self = ErrorCode(rawValue: rawValue) ?? .unknownError
+    }
 }
 
 // See https://github.com/discord/discord-api-docs/blob/8ed15ce2a11beab51918a084cfd5450ea7a3a211/docs/topics/Opcodes_and_Status_Codes.md#rpc-close-event-codes
@@ -55,6 +61,12 @@ public enum CloseEventCode: Int, Codable {
     case invalidEncoding   = 4005
 
     case socketDisconnected = 0 // Not in Discord API, added for convenience
+    case unknown = -1           // Not in Discord API, stands for any code that isn't listed here
+
+    public init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(Int.self)
+        self = CloseEventCode(rawValue: rawValue) ?? .unknown
+    }
 }
 
 // See https://github.com/discord/discord-api-docs/blob/8ed15ce2a11beab51918a084cfd5450ea7a3a211/docs/topics/RPC.md#rpc-commands
@@ -117,6 +129,12 @@ public enum VoiceState: String, Codable {
     case voiceConnected        = "VOICE_CONNECTED"
     case noRoute               = "NO_ROUTE"
     case iceChecking           = "ICE_CHECKING"
+    case unknown               = "UNKNOWN" // Not in Discord API, stands for any state that isn't listed here
+
+    public init(from decoder: Decoder) throws {
+        let rawValue = try decoder.singleValueContainer().decode(String.self)
+        self = VoiceState(rawValue: rawValue) ?? .unknown
+    }
 }
 
 // See https://github.com/discord/discord-api-docs/blob/55cd3d71082e9dc31cbd007a6e74b1cd6a82beeb/docs/resources/User.md#user-flags

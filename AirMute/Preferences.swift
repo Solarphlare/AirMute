@@ -33,23 +33,27 @@ extension AppDelegate {
     }
 
     @objc func launchPreferences() {
+        if let window = settingsWindowController?.window {
+            bringToFront(window)
+            return
+        }
+        
         let storyboard = NSStoryboard(name: "Main", bundle: nil)
         if let viewController = storyboard.instantiateController(withIdentifier: "PreferencesHostingController") as? NSHostingController<SettingsView> {
-            guard !windowDelegate.isOpen else {
-                NSApp.activate()
-                NSApp.keyWindow?.orderFrontRegardless()
-                return
-            }
-            
             let window = SettingsWindow(viewController: viewController)
+            window.isReleasedWhenClosed = false
             window.delegate = windowDelegate
+            windowDelegate.onClose = { [weak self] in self?.settingsWindowController = nil }
             
-            let windowController = NSWindowController(window: window)
-            windowController.showWindow(self)
-            windowDelegate.isOpen = true
-            windowController.window!.makeKey()
-            NSApp.activate()
-            NSApp.keyWindow?.orderFrontRegardless()
+            settingsWindowController = NSWindowController(window: window)
+            bringToFront(window)
         }
     }
+}
+
+/// AirMute has no Dock icon, so macOS may refuse to activate it. `orderFrontRegardless` puts the window in front anyway.
+func bringToFront(_ window: NSWindow) {
+    NSApp.activate()
+    window.makeKeyAndOrderFront(nil)
+    window.orderFrontRegardless()
 }

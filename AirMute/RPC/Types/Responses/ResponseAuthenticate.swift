@@ -26,38 +26,17 @@ public class ResponseAuthenticate: Frame {
 
 public class ResponseAuthenticateData: Codable {
     public let user: User
-    public let scopes: [OAuth2Scope]
-    public let expires: Date
-    public let application: OAuth2Application
-    public let accessToken: String
+    /// `nil` if Discord sent a date in an unexpected format.
+    public let expires: Date?
 
     private enum CodingKeys: String, CodingKey {
         case user
-        case scopes
         case expires
-        case application
-        case accessToken = "access_token"
     }
-}
 
-public class OAuth2Application: Codable {
-    public let description: String
-    public let summary: String
-    public let icon: String?
-    public let id: String
-    public let rpcOrigins: String?
-    public let name: String
-    public let hook: Bool
-    public let verifyKey: String
-
-    private enum CodingKeys: String, CodingKey {
-        case description
-        case summary
-        case icon
-        case id
-        case rpcOrigins = "rpc_origins"
-        case name
-        case hook
-        case verifyKey  = "verify_key"
+    public required init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.user = try container.decode(User.self, forKey: .user)
+        self.expires = try? container.decode(Date.self, forKey: .expires)
     }
 }

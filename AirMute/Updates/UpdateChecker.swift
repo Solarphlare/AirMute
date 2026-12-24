@@ -38,9 +38,10 @@ struct UpdateChecker {
 
             let json = try JSONSerialization.jsonObject(with: data) as! [[String : Any]]
             
-            guard json.count > 0 else { throw UpdateError.runtimeError("JSON array was empty") }
+            guard let currentRelease = json.first(where: { ($0["prerelease"] as? Bool) != true }) else {
+                throw UpdateError.runtimeError("No releases found")
+            }
             
-            let currentRelease = json[0]
             guard var latestVersionName = currentRelease["tag_name"] as? String else {
                 throw UpdateError.runtimeError("Unable to get tag name")
             }
@@ -67,8 +68,11 @@ struct UpdateChecker {
             
             logger.info("[UpdateChecker] Update available: \(latestVersionName)")
             
-            let delegate = await NSApplication.shared.delegate as! AppDelegate
-            delegate.updateMenuItem.isHidden = false
+            await MainActor.run {
+                if let delegate = NSApplication.shared.delegate as? AppDelegate {
+                    delegate.updateMenuItem.isHidden = false
+                }
+            }
         }
         catch {
             logger.error("[UpdateChecker] Failed to check for updates: \(String(describing: error))")

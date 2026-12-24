@@ -56,7 +56,7 @@ Clicking the app's menu bar icon will yield a menu that'll tell you if the app i
 Enabling this setting will let you undeafen yourself by clicking the stem or Digital Crown on your AirPods whilst deafened. Turning it off will prevent you from being undeafened when clicking the stem or Digital Crown, but it won't unmute you either.
 
 ### Why do I sometimes have to re-authorize the app in Discord?
-Discord requires apps that haven't been approved to re-request authorization from you every seven days. There's nothing that can be done about this, unfortunately. Sorry!
+Discord's authorizations expire after seven days. AirMute renews them on its own, and only asks you again if Discord refuses to renew, for example because you removed AirMute from your authorized apps or changed the client ID.
 
 ### The settings window doesn't show up.
 The settings window sometimes likes to show up behind other windows. Minimize all of the windows you've got open to locate it, or use Mission Control to find it.

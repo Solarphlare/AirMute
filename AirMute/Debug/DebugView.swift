@@ -13,7 +13,7 @@ struct DebugView: View {
                         Text(String(describing: !appDelegate.connectedAirPodsModels.subtracting(unsupportedRegularAirPodsModels).isEmpty))
                     }
                     LabeledContent("Audio Input Device Available") {
-                        Text("\(String(describing: appDelegate.isMicrophoneConnected)) \(appDelegate.isMicrophoneConnected ? "(\(AVCaptureDevice.default(for: .audio)!.localizedName))" : "")")
+                        Text("\(String(describing: appDelegate.isMicrophoneConnected)) \(AVCaptureDevice.default(for: .audio).map { "(\($0.localizedName))" } ?? "")")
                     }
                     LabeledContent("Bluetooth Permission State") {
                         Text(getAuthorizationStatusName(for: CBCentralManager.authorization))

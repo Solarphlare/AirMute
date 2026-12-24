@@ -27,7 +27,7 @@ extension RPC {
         let payload = ["nonce": nonce, "args": [], "cmd": CommandType.getVoiceSettings.rawValue] as [String : Any]
         let payloadJSON = try JSONSerialization.data(withJSONObject: payload, options: [])
         
-        logger.info("[RPC] Sending command: \(payloadJSON)")
+        logger.info("[RPC] Sending command: \(String(data: payloadJSON, encoding: .utf8)!)")
         
         let response = try syncResponse(requestJSON: String(data: payloadJSON, encoding: .utf8)!, nonce: nonce, disableTimeout: false)
         return try ResponseGetVoiceSettings.from(data: response)
@@ -39,7 +39,7 @@ extension RPC {
         let payload = ["nonce": nonce, "args": [], "cmd": CommandType.getSelectedVoiceChannel.rawValue] as [String : Any]
         let payloadJSON = try JSONSerialization.data(withJSONObject: payload, options: [])
         
-        logger.info("[RPC] Sending command: \(payloadJSON)")
+        logger.info("[RPC] Sending command: \(String(data: payloadJSON, encoding: .utf8)!)")
         
         let response = try syncResponse(requestJSON: String(data: payloadJSON, encoding: .utf8)!, nonce: nonce, disableTimeout: false)
         return try ResponseGetSelectedVoiceChannel.from(data: response)

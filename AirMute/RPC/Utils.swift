@@ -26,6 +26,23 @@ extension RPC {
         return try AccessToken.from(data: response)
     }
 
+    /// Gets a new access token without having to ask the user again. Discord returns a 400 if `refreshToken` isn't
+    /// valid anymore.
+    public func refreshAccessToken(_ refreshToken: String, timeout: Int? = 10000) throws -> AccessToken {
+        let response = try httpRequest(
+            endpoint: "https://discord.com/api/oauth2/token",
+            method: "POST",
+            timeout: timeout,
+            parameters: [
+                "client_id": self.clientId,
+                "client_secret": self.clientSecret,
+                "grant_type": "refresh_token",
+                "refresh_token": refreshToken
+            ])
+
+        return try AccessToken.from(data: response)
+    }
+
     // Seems to be outdated, see: https://github.com/discord/discord-api-docs/issues/2700#issuecomment-797700709
     public func fetchRPCToken(timeout: Int? = 10000) throws -> RPCToken {
         let response = try httpRequest(
@@ -94,6 +111,7 @@ func httpRequest(
 
     if let timeout = timeout,
        semaphore.wait(timeout: .now() + .milliseconds(timeout)) == .timedOut {
+        task.cancel()
         throw HTTPError.timeout(timeout: timeout)
     } else if timeout == nil {
         semaphore.wait()
