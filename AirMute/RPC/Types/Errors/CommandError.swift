@@ -2,7 +2,7 @@ import Foundation
 
 public enum CommandError: Error {
     case timeout(timeout: Int)
-    case responseMalformed(response: Notification?)
+    case responseMalformed
     case failed(code: ErrorCode, message: String)
 }
 extension CommandError: LocalizedError {
@@ -13,9 +13,9 @@ extension CommandError: LocalizedError {
                 "Response took to much time and command has timeout (\(timeout)ms)",
                 comment: ""
             )
-        case .responseMalformed(let response):
+        case .responseMalformed:
             return NSLocalizedString(
-                "Command returned a malformed response: \(String(describing: response!.userInfo))",
+                "Command returned a malformed response",
                 comment: ""
             )
         case .failed(let code, let message):

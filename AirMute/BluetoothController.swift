@@ -31,29 +31,47 @@ struct ConnectedAirPods {
     var models = Set<AirPodsModel>()
 }
 
-private final class SDPQuery: NSObject {
+// The continuation is the only mutable state, and the lock guards it.
+private final class SDPQuery: NSObject, @unchecked Sendable {
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<Bool, Never>?
 
     func perform(on device: IOBluetoothDevice) async -> Bool {
         await withCheckedContinuation { continuation in
-            self.continuation = continuation
+            lock.withLock { self.continuation = continuation }
 
-            let status = device.performSDPQuery(self)
-            if status != kIOReturnSuccess {
-                complete(with: status)
+            // Don't wait forever if the device goes away during the query.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) {
+                self.complete(success: false)
+            }
+
+            if device.performSDPQuery(self) != kIOReturnSuccess {
+                complete(success: false)
             }
         }
     }
 
     @objc func sdpQueryComplete(_ device: IOBluetoothDevice, status: IOReturn) {
-        complete(with: status)
+        complete(success: status == kIOReturnSuccess)
     }
 
-    private func complete(with status: IOReturn) {
-        guard let continuation else { return }
-        self.continuation = nil
-        continuation.resume(returning: status == kIOReturnSuccess)
+    private func complete(success: Bool) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume(returning: success)
     }
+}
+
+/// The device's identification record. It's normally cached from when the device was paired, and is only requested over
+/// Bluetooth if it's missing.
+private func getIdentificationRecord(of device: IOBluetoothDevice) async -> IOBluetoothSDPServiceRecord? {
+    let uuid = IOBluetoothSDPUUID(uuid16: 0x1200)
+    if let record = device.getServiceRecord(for: uuid) { return record }
+    
+    guard await SDPQuery().perform(on: device) else { return nil }
+    return device.getServiceRecord(for: uuid)
 }
 
 func getConnectedAirPods() async -> ConnectedAirPods {
@@ -62,10 +80,11 @@ func getConnectedAirPods() async -> ConnectedAirPods {
     
     var appleAudioDevices = [String]()
 
-    for device in pairedDevices where device.isConnected() {
+    // Only look at audio devices (major class 4), so that keyboards, mice and the like aren't bothered.
+    for device in pairedDevices where device.isConnected()
+        && device.deviceClassMajor == 0x04 {
         guard
-            await SDPQuery().perform(on: device),
-            let record = device.getServiceRecord(for: IOBluetoothSDPUUID(uuid16: 0x1200)),
+            let record = await getIdentificationRecord(of: device),
             let vendorID = record.getAttributeDataElement(0x0201)?.getNumberValue()?.uint16Value,
             vendorID == 0x004C,
             device.isHandsFreeDevice,

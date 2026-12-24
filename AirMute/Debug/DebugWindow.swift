@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-let windowDelegate = WindowDelegate()
+private let debugWindowDelegate = WindowDelegate()
+private var debugWindowController: NSWindowController?
 
 private class DebugWindow: NSWindow {
     override var canBecomeKey: Bool { return true }
@@ -18,22 +19,19 @@ private class DebugWindow: NSWindow {
 
 
 func openDebugWindow() {
+    if let window = debugWindowController?.window {
+        bringToFront(window)
+        return
+    }
+    
     let storyboard = NSStoryboard(name: "DebugWindow", bundle: nil)
     if let viewController = storyboard.instantiateController(withIdentifier: "DebugHostingController") as? NSHostingController<DebugViewContainer> {
-        guard !windowDelegate.isOpen else {
-            NSApp.activate()
-            NSApp.keyWindow?.orderFrontRegardless()
-            return
-        }
-        
         let window = DebugWindow(viewController: viewController)
-        window.delegate = windowDelegate
+        window.isReleasedWhenClosed = false
+        window.delegate = debugWindowDelegate
+        debugWindowDelegate.onClose = { debugWindowController = nil }
         
-        let windowController = NSWindowController(window: window)
-        windowController.showWindow(nil)
-        windowDelegate.isOpen = true
-        windowController.window!.makeKey()
-        NSApp.activate()
-        NSApp.keyWindow?.orderFrontRegardless()
+        debugWindowController = NSWindowController(window: window)
+        bringToFront(window)
     }
 }

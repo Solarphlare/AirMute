@@ -1,10 +1,12 @@
 import Foundation
 import Socket
-import NotificationCenter
-
 
 class RPC {
+    /// Guards `socket` and `pendingRequests`.
+    internal let lock = NSLock()
+    internal let sendLock = NSLock()
     internal var socket: Socket?
+    internal var pendingRequests = [String: PendingRequest]()
     let clientId: String
     let clientSecret: String
     var user: User? = nil
@@ -12,7 +14,6 @@ class RPC {
     internal let rpcWorker: DispatchQueue
     internal let handlerWorker: DispatchQueue
     
-    internal let cmdNotifCenter = NotificationCenter()
     internal let cmdTimeout = 1000
     
     internal var connectHandler: ((_ rpc: RPC, _ eventReady: EventReady) -> Void)?

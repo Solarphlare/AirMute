@@ -26,13 +26,20 @@ public class EventReady: Frame {
 
 public class EventReadyData: Codable {
     public let v: Int
-    public let config: Config
-    public let user: User
+    public let config: Config?
+    public let user: User?
 
     enum CodingKeys: String, CodingKey {
         case v
         case config
         case user
+    }
+
+    public required init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.v = try container.decode(Int.self, forKey: .v)
+        self.config = try? container.decode(Config.self, forKey: .config)
+        self.user = try? container.decode(User.self, forKey: .user)
     }
 }
 

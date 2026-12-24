@@ -1,278 +1,292 @@
 import Foundation
+import Darwin
 import Socket
 
+/// A command that was sent to Discord and is waiting for its response.
+final class PendingRequest {
+    let semaphore = DispatchSemaphore(value: 0)
+    var result: Result<Data, Error>?
+}
+
+/// Frames are a few kilobytes at most. Anything near this means that the stream is corrupted.
+private let maximumFrameLength: UInt32 = 16 * 1024 * 1024
+
 extension RPC {
-    func createSocket() throws {
-        do {
-            self.socket = try Socket.create(family: .unix, proto: .unix)
-            try self.socket?.setBlocking(mode: true)
-        } catch {
-            throw RPCError.socketCreation(error: error)
-        }
+    var isConnected: Bool {
+        return lock.withLock { self.socket != nil }
     }
 
+    /// Ends the connection. The receive loop notices, and calls the disconnect handler exactly once.
+    ///
+    /// This only shuts the socket down. The descriptor is closed when the last reference to the socket goes away, so
+    /// it can't be reused by the system while another thread is still reading from it.
     func closeSocket() {
-        self.socket?.close()
-        self.socket = nil
-    }
+        let socket = lock.withLock { () -> Socket? in
+            defer { self.socket = nil }
+            return self.socket
+        }
 
-    func handshake() throws {
-        let request = try RequestHandshake(clientID: self.clientId)
-        let requestJSON = try request.jsonString()
-        logger.info("[RPC] Kicking off handshake with JSON: \(requestJSON)")
+        if let socket {
+            _ = Darwin.shutdown(socket.socketfd, Int32(SHUT_RDWR))
+        }
 
-        try self.send(requestJSON, .handshake)
-        self.receive()
+        failPendingRequests()
     }
 
     public func connect() throws {
         if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil {
             throw RPCError.appSandboxed
         }
-        try self.createSocket()
-        logger.info("[RPC] Created socket.")
 
         let path = NSTemporaryDirectory()
         for suffix in udsSuffixRange {
-            try? self.socket!.connect(to: "\(path)discord-ipc-\(suffix)")
+            let socketPath = "\(path)discord-ipc-\(suffix)"
+            guard FileManager.default.fileExists(atPath: socketPath) else { continue }
 
-            guard !self.socket!.isConnected else {
-                do {
-                    logger.info("[RPC] Connected to socket at \(path)discord-ipc-\(suffix)")
-                    try self.handshake()
-                    return
-                } catch {
-                    self.closeSocket()
-                    throw error
-                }
+            let candidate: Socket
+            do {
+                candidate = try Socket.create(family: .unix, proto: .unix)
+                try candidate.setBlocking(mode: true)
+            } catch {
+                throw RPCError.socketCreation(error: error)
             }
+
+            try? candidate.connect(to: socketPath)
+            guard candidate.isConnected else { continue }
+
+            logger.info("[RPC] Connected to socket at \(socketPath)")
+            lock.withLock { self.socket = candidate }
+
+            do {
+                try self.send(try RequestHandshake(clientID: self.clientId).jsonString(), .handshake)
+            } catch {
+                self.closeSocket()
+                throw error
+            }
+
+            self.receive(on: candidate)
+            return
         }
 
-        self.closeSocket()
         throw RPCError.udsNotFound(path: path)
     }
-    
+
     func send(_ msg: String, _ opCode: OPCode) throws {
-        let payload = msg.data(using: .utf8)!
-        var buffer = UnsafeMutableRawBufferPointer.allocate(
-                byteCount: 8 + payload.count,
-                alignment: MemoryLayout<UInt8>.alignment
-        )
-        defer { buffer.deallocate() }
-
-        buffer.copyBytes(from: payload)
-        buffer[8...] = buffer[..<payload.count]
-        buffer.storeBytes(of: opCode.rawValue, as: UInt32.self)
-        buffer.storeBytes(of: UInt32(payload.count), toByteOffset: 4, as: UInt32.self)
-
-        try self.socket?.write(from: buffer.baseAddress!, bufSize: buffer.count)
-    }
-    
-    func syncResponse(requestJSON: String, nonce: String, disableTimeout: Bool = false) throws -> Data {
-        let semaphore = DispatchSemaphore(value: 0)
-        var notification: Notification?
-        var response: Data
-        var error: EventErrorData?
-
-        var observer: NSObjectProtocol?
-        observer = self.cmdNotifCenter.addObserver(
-            forName: NSNotification.Name(nonce),
-            object: nil,
-            queue: nil
-        ) { notif in
-            notification = notif
-            semaphore.signal()
+        guard let socket = lock.withLock({ self.socket }) else {
+            throw RPCError.notConnected
         }
+
+        let payload = Data(msg.utf8)
+        var frame = Data(capacity: 8 + payload.count)
+        withUnsafeBytes(of: opCode.rawValue.littleEndian) { frame.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(payload.count).littleEndian) { frame.append(contentsOf: $0) }
+        frame.append(payload)
+
+        // Commands can be sent from several threads. Their frames must not get mixed up.
+        try sendLock.withLock {
+            _ = try socket.write(from: frame)
+        }
+    }
+
+    /// Sends a command and blocks until its response arrives, the connection ends, or `timeout` milliseconds pass.
+    func syncResponse(
+        requestJSON: String,
+        nonce: String,
+        timeout: Int? = nil,
+        disableTimeout: Bool = false
+    ) throws -> Data {
+        let request = PendingRequest()
+        lock.withLock { self.pendingRequests[nonce] = request }
+        defer { lock.withLock { self.pendingRequests[nonce] = nil } }
 
         try self.send(requestJSON, .frame)
 
         if disableTimeout {
-            semaphore.wait()
+            request.semaphore.wait()
         } else {
-            if semaphore.wait(timeout: .now() + .milliseconds(self.cmdTimeout)) == .timedOut {
-                self.cmdNotifCenter.removeObserver(observer!)
-                throw CommandError.timeout(timeout: self.cmdTimeout)
+            let milliseconds = timeout ?? self.cmdTimeout
+            if request.semaphore.wait(timeout: .now() + .milliseconds(milliseconds)) == .timedOut {
+                throw CommandError.timeout(timeout: milliseconds)
             }
         }
-        self.cmdNotifCenter.removeObserver(observer!)
 
-        do {
-            let dict = notification!.userInfo! as NSDictionary
-            // swiftlint:disable force_cast
-            response = dict["data"] as! Data
-            if dict["error"] as! Bool {
-            // swiftlint:enable force_cast
-                let event = try EventError.from(data: response)
-                error = event.data
-            }
-        } catch {
-            throw CommandError.responseMalformed(response: notification)
+        guard let result = lock.withLock({ request.result }) else {
+            throw CommandError.responseMalformed
         }
-
-        if let error = error { throw CommandError.failed(code: error.code, message: error.message) }
-
-        return response
+        return try result.get()
     }
-    
-    func receive() {
-        self.rpcWorker.async { [unowned self] in
-            while true {
-                guard let isConnected = self.socket?.isConnected, isConnected else {
-                    self.disconnectHandler?(self, EventClose(code: .socketDisconnected, message: "Socket Disconnected"))
-                    return
+
+    private func completeRequest(nonce: String, with result: Result<Data, Error>) {
+        lock.withLock {
+            guard let request = self.pendingRequests.removeValue(forKey: nonce) else { return }
+            request.result = result
+            request.semaphore.signal()
+        }
+    }
+
+    /// Without this, a thread waiting for a response (such as the authorization prompt, which has no timeout) would
+    /// stay blocked forever once the connection is gone.
+    private func failPendingRequests() {
+        lock.withLock {
+            for request in self.pendingRequests.values {
+                request.result = .failure(RPCError.notConnected)
+                request.semaphore.signal()
+            }
+            self.pendingRequests.removeAll()
+        }
+    }
+
+    private func receive(on socket: Socket) {
+        self.rpcWorker.async {
+            var closeEvent = EventClose(code: .socketDisconnected, message: "Socket Disconnected")
+            var isReceiving = true
+
+            while isReceiving {
+                // This block runs for as long as the connection lasts, so its autorelease pool has to be drained here.
+                autoreleasepool { () -> Void in
+                    do {
+                        guard let (opCode, payload) = try self.readFrame(from: socket) else {
+                            isReceiving = false
+                            return
+                        }
+
+                        switch opCode {
+                        case .close:
+                            if let event = try? EventClose.from(data: payload) {
+                                closeEvent = event
+                            }
+                            isReceiving = false
+                        case .ping:
+                            try? self.send(String(decoding: payload, as: UTF8.self), .pong)
+                        case .frame:
+                            self.handleFrame(payload)
+                        default:
+                            logger.warning("[RPC] Receive: ignored a frame with an unexpected opcode")
+                        }
+                    } catch {
+                        logger.error("[RPC] Receive: failed with error: \(error.localizedDescription)")
+                        isReceiving = false
+                    }
                 }
+            }
 
-                do {
-                    let headerPtr = UnsafeMutablePointer<Int8>.allocate(capacity: 8)
-                    let headerRawPtr = UnsafeRawPointer(headerPtr)
-                    defer { free(headerPtr) }
+            _ = Darwin.shutdown(socket.socketfd, Int32(SHUT_RDWR))
+            self.lock.withLock {
+                if self.socket === socket { self.socket = nil }
+            }
+            self.failPendingRequests()
 
-                    let headerResponse = try self.socket?.read(into: headerPtr, bufSize: 8, truncate: true)
-                    guard let headerResponse, headerResponse > 0 else {
-                        logger.warning("[RPC] Receive: header length is 0")
-                        self.closeSocket()
-                        self.disconnectHandler?(
-                            self,
-                            EventClose(code: .socketDisconnected, message: "Socket Disconnected")
-                        )
-                        return
-                    }
-
-                    let opValue = headerRawPtr.load(as: UInt32.self)
-                    let length = headerRawPtr.load(fromByteOffset: 4, as: UInt32.self)
-                    guard length > 0, let op = OPCode(rawValue: opValue) else {
-                        logger.warning("[RPC] Receive: opcode length is 0")
-                        continue
-                    }
-
-                    let payloadPtr = UnsafeMutablePointer<Int8>.allocate(capacity: Int(length))
-                    defer { free(payloadPtr) }
-
-                    let payloadResponse = try self.socket?.read(
-                        into: payloadPtr,
-                        bufSize: Int(length),
-                        truncate: true
-                    )
-                    guard let payloadResponse, payloadResponse > 0 else {
-                        logger.warning("[RPC] Receive: payload length is 0")
-                        self.closeSocket()
-                        self.disconnectHandler?(
-                            self,
-                            EventClose(code: .socketDisconnected, message: "Socket Disconnected")
-                        )
-                        return
-                    }
-
-                    let data = Data(bytes: UnsafeRawPointer(payloadPtr), count: Int(length))
-                    self.handlePayload(op, data)
-                } catch {
-                    logger.error("[RPC] Receive: failed with error: \(error.localizedDescription)")
-                    self.closeSocket()
-                    self.disconnectHandler?(
-                        self,
-                        EventClose(code: .socketDisconnected, message: "Socket Disconnected")
-                    )
-                    return
-                }
+            self.handlerWorker.async {
+                self.disconnectHandler?(self, closeEvent)
             }
         }
     }
 
-    private func handlePayload(_ opCode: OPCode, _ data: Data) {
-        do {
-            switch opCode {
-            case .close:
-                self.closeSocket()
-                let eventClose = try EventClose.from(data: data)
-                self.handlerWorker.async { [unowned self] in
-                    self.disconnectHandler?(self, eventClose)
-                }
+    /// Reads one whole frame. Returns `nil` when Discord has closed the connection.
+    private func readFrame(from socket: Socket) throws -> (OPCode?, Data)? {
+        guard let header = try readBytes(8, from: socket) else { return nil }
 
-            case .ping:
-                try? self.send(String(data: data, encoding: .utf8)!, .pong)
-
-            case .frame:
-                let frame = try Frame.from(data: data)
-                if frame.cmd == .dispatch || frame.evt == .error {
-                    handleEvent(data)
-                } else {
-                    handleResponse(data)
-                }
-
-            default:
-                logger.warning("""
-                    HandlePayload: received unexpected opcode (\(opCode.rawValue)) \
-                    with data: \(String(data: data, encoding: .utf8) ?? "nil")
-                """)
-                return
-            }
-        } catch {
-            logger.error("""
-                HandlePayload: failed with error: \(error.localizedDescription); \
-                and data: \(String(data: data, encoding: .utf8) ?? "nil")
-            """)
+        let opValue = header.withUnsafeBytes {
+            UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self))
         }
+        let length = header.withUnsafeBytes {
+            UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
+        }
+
+        guard length <= maximumFrameLength else {
+            throw RPCError.invalidFrame(length: Int(length))
+        }
+
+        // The payload always has to be read, even if the opcode is unknown, or the next header would be misread.
+        guard let payload = try readBytes(Int(length), from: socket) else { return nil }
+        return (OPCode(rawValue: opValue), payload)
     }
 
-    private func handleResponse(_ data: Data) {
-        do {
-            let frame = try Frame.from(data: data)
-            if try isNonceAsync(nonce: frame.nonce!) {
-                self.handlerWorker.async { [unowned self] in
-                    self.responseHandler?(self, frame.nonce!, frame.cmd, data)
-                }
+    /// Reads exactly `count` bytes: a stream socket is free to deliver a message in several pieces.
+    /// This blocks without using the CPU until there is data. Returns `nil` when the connection was closed.
+    private func readBytes(_ count: Int, from socket: Socket) throws -> Data? {
+        var data = Data(count: count)
+        var received = 0
+
+        while received < count {
+            let offset = received
+            let result = data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Int in
+                return Darwin.recv(socket.socketfd, buffer.baseAddress! + offset, count - offset, 0)
+            }
+
+            if result > 0 {
+                received += result
+            } else if result == 0 {
+                return nil
             } else {
-                self.cmdNotifCenter.post(
-                    name: NSNotification.Name(frame.nonce!),
-                    object: nil,
-                    userInfo: ["data": data, "error": false]
-                )
+                let code = errno
+                if code == EINTR { continue }
+                throw RPCError.receiveFailed(code: code)
             }
-        } catch {
-            logger.error("""
-                HandleResponse: failed with error: \(error.localizedDescription); \
-                and data: \(String(data: data, encoding: .utf8) ?? "nil")
-            """)
         }
+
+        return data
     }
 
-    private func handleEvent(_ data: Data) {
+    // The payloads can hold access tokens, and people attach the log file to bug reports. Never log their contents.
+    private func handleFrame(_ data: Data) {
         do {
             let frame = try Frame.from(data: data)
 
-            switch frame.evt {
-            case .ready:
-                let readyEvent = try EventReady.from(data: data)
-                self.handlerWorker.async { [unowned self] in
-                    self.connectHandler?(self, readyEvent)
-                }
-
-            case .error:
-                if try isNonceAsync(nonce: frame.nonce!) {
-                    let err = try EventError.from(data: data)
-                    self.handlerWorker.async { [unowned self] in
-                        self.errorHandler?(self, frame.nonce!, err)
+            if frame.evt == .error {
+                try handleError(frame, data)
+            } else if frame.cmd == .dispatch {
+                try handleEvent(frame, data)
+            } else if let nonce = frame.nonce {
+                if try isNonceAsync(nonce: nonce) {
+                    self.handlerWorker.async {
+                        self.responseHandler?(self, nonce, frame.cmd, data)
                     }
                 } else {
-                    self.cmdNotifCenter.post(
-                        name: NSNotification.Name(frame.nonce!),
-                        object: nil,
-                        userInfo: ["data": data, "error": true]
-                    )
-                }
-
-            default:
-                self.handlerWorker.async { [unowned self] in
-                    self.eventHandler?(self, frame.evt!, data)
+                    completeRequest(nonce: nonce, with: .success(data))
                 }
             }
         } catch {
-            logger.error("""
-                HandleEvent: failed with error: \(String(describing: error)); \
-                and data: \(String(data: data, encoding: .utf8) ?? "nil")
-            """)
-            
-            print(String(describing: error))
+            logger.error("[RPC] Couldn't handle a frame of \(data.count) bytes: \(String(describing: error))")
+        }
+    }
+
+    private func handleError(_ frame: Frame, _ data: Data) throws {
+        guard let nonce = frame.nonce else {
+            logger.error("[RPC] Discord reported an error that doesn't belong to any command")
+            return
+        }
+
+        if try isNonceAsync(nonce: nonce) {
+            let event = try EventError.from(data: data)
+            self.handlerWorker.async {
+                self.errorHandler?(self, nonce, event)
+            }
+        } else if let event = try? EventError.from(data: data) {
+            completeRequest(
+                nonce: nonce,
+                with: .failure(CommandError.failed(code: event.data.code, message: event.data.message))
+            )
+        } else {
+            completeRequest(nonce: nonce, with: .failure(CommandError.responseMalformed))
+        }
+    }
+
+    private func handleEvent(_ frame: Frame, _ data: Data) throws {
+        guard let eventType = frame.evt else {
+            logger.warning("[RPC] Ignored an event of an unknown type")
+            return
+        }
+
+        if eventType == .ready {
+            let readyEvent = try EventReady.from(data: data)
+            self.handlerWorker.async {
+                self.connectHandler?(self, readyEvent)
+            }
+        } else {
+            self.handlerWorker.async {
+                self.eventHandler?(self, eventType, data)
+            }
         }
     }
 }

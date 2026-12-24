@@ -20,9 +20,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
     
-    var controller: AudioInputController?
+    let microphoneSession = MicrophoneSession()
+    let muteEcho = MuteEcho()
     var cancellable: AnyCancellable?
-    var clientInitiatedAction = false
+    var settingsWindowController: NSWindowController?
     
     var statusItemTitle = "Inactive — Discord Not Open" {
         didSet {
@@ -39,6 +40,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     var rpc: RPC?
     var discordConnectionTask: Task<Void, Never>?
     var shouldReconnectToDiscord = true
+    /// Set after an error that trying again can't fix, such as wrong credentials.
+    var isReconnectBlocked = false
+    private var reconnectDelay: TimeInterval = 1
+    private var connectionAttemptID = 0
     
     let windowDelegate = WindowDelegate()
     
@@ -56,8 +61,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
         
+        // The same default that the settings window shows.
+        UserDefaults.standard.register(defaults: ["click_to_undeafen": true])
+        
         migrateToSMAppService()
         makeMenu()
+        
+        // The menu only shows the other statuses while there's a microphone, so this has to come first.
+        isMicrophoneConnected = AVCaptureDevice.default(for: .audio) != nil
         
         let clientId = UserDefaults.standard.string(forKey: "client_id")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientSecret = UserDefaults.standard.string(forKey: "client_secret")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -68,16 +79,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
         
-        if UserDefaults.standard.value(forKey: "click_to_deafen") == nil {
-            UserDefaults.standard.set(true, forKey: "click_to_deafen")
-        }
-        
-        if AVCaptureDevice.default(for: .audio) != nil {
-            withAnimation { isMicrophoneConnected = true }
-            controller = AudioInputController()
-            
-            updateConnectedAirPods()
-        }
+        updateConnectedAirPods()
         
         let rpc = RPC(clientId: clientId!, clientSecret: clientSecret!)
         self.rpc = rpc
@@ -85,7 +87,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         initRPCEvents(rpc)
         initObservers(rpc)
         
-        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.hnc.Discord").isEmpty {
+        if isDiscordRunning() {
             connectToDiscord(rpc)
         }
         
@@ -100,25 +102,41 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 }
             }
             
+            timer.tolerance = 60 * 30
             timer.fire()
         }
     }
     
-    func connectToDiscord(_ rpc: RPC) {
-        guard discordConnectionTask == nil else { return }
+    /// Connects to Discord, retrying with increasing delays for as long as Discord is running.
+    /// Must be called on the main thread.
+    func connectToDiscord(_ rpc: RPC, after initialDelay: TimeInterval = 0) {
+        guard discordConnectionTask == nil, !rpc.isConnected else { return }
 
         self.statusItemTitle = String(localized: "Trying to connect...")
         
+        connectionAttemptID += 1
+        let attemptID = connectionAttemptID
+        
         discordConnectionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.discordConnectionTask = nil }
+            defer {
+                // A newer attempt may have replaced this one.
+                if self.connectionAttemptID == attemptID { self.discordConnectionTask = nil }
+            }
 
-            var retryDelay: UInt64 = 1
+            var delay = initialDelay
 
             while !Task.isCancelled && self.shouldReconnectToDiscord {
-                guard !NSRunningApplication.runningApplications(
-                    withBundleIdentifier: "com.hnc.Discord"
-                ).isEmpty else {
+                if delay > 0 {
+                    do {
+                        // The tolerance lets the system group this with other wake-ups.
+                        try await Task.sleep(for: .seconds(delay), tolerance: .seconds(delay / 4))
+                    } catch {
+                        return
+                    }
+                }
+
+                guard isDiscordRunning() else {
                     self.statusItemTitle = String(localized: "Inactive — Discord Not Open")
                     return
                 }
@@ -132,32 +150,44 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                     self.statusItemTitle = String(localized: "Can't Connect to Discord")
                 }
 
-                do {
-                    try await Task.sleep(nanoseconds: retryDelay * 1_000_000_000)
-                } catch {
-                    return
-                }
-
-                retryDelay = min(retryDelay * 2, 30)
+                delay = self.nextReconnectDelay()
             }
         }
     }
     
+    /// The delay only goes back to the start once Discord has accepted the connection (see `resetReconnectDelay`).
+    /// Being able to open the socket isn't enough: Discord can accept it and close it right away, over and over.
+    func nextReconnectDelay() -> TimeInterval {
+        let delay = reconnectDelay
+        reconnectDelay = min(reconnectDelay * 2, 60)
+        return delay
+    }
+    
+    func resetReconnectDelay() {
+        reconnectDelay = 1
+    }
+    
+    /// Starts over, forgetting any earlier failure. Used when Discord has just been opened.
+    func restartDiscordConnection(_ rpc: RPC) {
+        discordConnectionTask?.cancel()
+        discordConnectionTask = nil
+        isReconnectBlocked = false
+        resetReconnectDelay()
+        connectToDiscord(rpc)
+    }
+    
+    // Which device the input is attached to is up to MicrophoneSession. These two only keep the UI up to date.
     @objc func audioCaptureDeviceConnected(notification: Notification) {
         guard let device = notification.object as? AVCaptureDevice, device.hasMediaType(.audio) else {
             return
         }
         
-        updateConnectedAirPods()
-        
-        if (isMicrophoneConnected) { return }
-        
-        logger.info("An audio capture device was connected.")
-        withAnimation { isMicrophoneConnected = true }
-        controller = AudioInputController()
-        
-        if (try? rpc?.getSelectedVoiceChannel()) != nil {
-            controller?.start()
+        DispatchQueue.main.async {
+            self.updateConnectedAirPods()
+            
+            guard !self.isMicrophoneConnected else { return }
+            logger.info("An audio capture device was connected.")
+            withAnimation { self.isMicrophoneConnected = true }
         }
     }
     
@@ -166,14 +196,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             return
         }
         
-        if AVCaptureDevice.default(for: .audio) == nil {
-            logger.info("An audio capture device was disconnected, and none are left.")
-            withAnimation { isMicrophoneConnected = false }
-            controller?.stop()
-            controller = nil
+        DispatchQueue.main.async {
+            if AVCaptureDevice.default(for: .audio) == nil {
+                logger.info("An audio capture device was disconnected, and none are left.")
+                withAnimation { self.isMicrophoneConnected = false }
+            }
+            
+            self.updateConnectedAirPods()
         }
-        
-        updateConnectedAirPods()
     }
     
     @objc func openReleasesPage() {
@@ -197,7 +227,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationWillTerminate(_ aNotification: Notification) {
         shouldReconnectToDiscord = false
         discordConnectionTask?.cancel()
+        microphoneSession.setActive(false)
         rpc?.closeSocket()
+        logger.flush()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
@@ -215,4 +247,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
     }
+}
+
+func isDiscordRunning() -> Bool {
+    return !NSRunningApplication.runningApplications(withBundleIdentifier: "com.hnc.Discord").isEmpty
 }

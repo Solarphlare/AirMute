@@ -25,7 +25,7 @@ public class AccessToken: Codable {
         let scopesStr = try container.decode(String.self, forKey: .scope)
         var scopes: [OAuth2Scope] = []
         for scope in scopesStr.components(separatedBy: .whitespaces) {
-            scopes.append(OAuth2Scope(rawValue: scope)!)
+            if let scope = OAuth2Scope(rawValue: scope) { scopes.append(scope) }
         }
         self.scopes = scopes
     }

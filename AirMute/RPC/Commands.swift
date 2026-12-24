@@ -41,7 +41,8 @@ extension RPC {
         let request = try RequestAuthenticate(nonce: nonce, accessToken: accessToken)
         let requestJSON = try request.jsonString()
 
-        let response = try syncResponse(requestJSON: requestJSON, nonce: nonce)
+        // Discord validates the token over the network, which can take longer than a local command.
+        let response = try syncResponse(requestJSON: requestJSON, nonce: nonce, timeout: 15_000)
         return try ResponseAuthenticate.from(data: response)
     }
 
@@ -60,7 +61,7 @@ extension RPC {
         let request = try RequestSubscribe(evt: event, nonce: nonce, id: id)
         let requestJSON = try request.jsonString()
 
-        let response = try syncResponse(requestJSON: requestJSON, nonce: nonce)
+        let response = try syncResponse(requestJSON: requestJSON, nonce: nonce, timeout: 5_000)
         return try ResponseSubscribe.from(data: response)
     }
 

@@ -2,9 +2,10 @@ import Foundation
 import AppKit
 
 class WindowDelegate: NSObject, NSWindowDelegate {
-    var isOpen = false
+    var onClose: (() -> Void)?
     
     func windowWillClose(_ notification: Notification) {
-        self.isOpen = false
+        // The window is still in use at this point, so it can only be let go of afterwards.
+        DispatchQueue.main.async { self.onClose?() }
     }
 }
